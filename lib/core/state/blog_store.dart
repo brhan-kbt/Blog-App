@@ -6,6 +6,7 @@ import 'package:kelotech/models/app_Setting.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../models/post.dart';
 import '../../models/category.dart';
+import '../ads/ad_service.dart';
 import '../config/api_config.dart';
 
 class BlogStore extends GetxController {
@@ -23,6 +24,7 @@ class BlogStore extends GetxController {
   final isLoadingSettings = false.obs;
 
   final settings = Rxn<AppSettings>();
+  final adpExist = false.obs;
 
   // recent searches (persisted)
   final recentSearches = <String>[].obs;
@@ -38,6 +40,7 @@ class BlogStore extends GetxController {
     fetchPosts();
     fetchCategories();
     loadSettings(); // load settings at startup
+    fetchAppConfig();
   }
 
   List<Post> get filtered =>
@@ -57,6 +60,27 @@ class BlogStore extends GetxController {
       debugPrint("Error loading settings: $e");
     } finally {
       isLoadingSettings.value = false;
+    }
+  }
+
+  Future<void> fetchAppConfig() async {
+    try {
+      final response = await http.get(Uri.parse(ApiConfig.appConfig));
+      if (response.statusCode == 200) {
+        final jsonBody = jsonDecode(response.body);
+        final data =
+            (jsonBody is Map &&
+                jsonBody.containsKey('data') &&
+                jsonBody['data'] is Map)
+            ? jsonBody['data']
+            : jsonBody;
+        adpExist.value =
+            data['adp_exist'] == true ||
+            data['adp_exist'] == 'true' ||
+            data['adp_exist'] == 1;
+      }
+    } catch (e) {
+      debugPrint("Error fetching app config: $e");
     }
   }
 

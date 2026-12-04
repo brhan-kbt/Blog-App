@@ -47,24 +47,42 @@ class CategoryListingPage extends StatelessWidget {
 
         final list = store.byCategory(catId)
           ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+
         if (list.isEmpty) {
-          // i want a way to refresh the posts here
-          return Center(
+          return const Center(
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                const Text("Sorry, something went wrong. Please try again later."),
-                const SizedBox(height: 16),
-                ElevatedButton(
-                  onPressed: () {
-                    store.fetchPosts();
-                  },
-                  child: const Text("Refresh"),
+                Icon(Icons.article_outlined, size: 64, color: Colors.grey),
+                SizedBox(height: 12),
+                Text(
+                  "No posts available",
+                  style: TextStyle(fontSize: 16, color: Colors.grey),
                 ),
               ],
             ),
           );
         }
+        //  else {
+        //     // i want a way to refresh the posts here
+        //     return Center(
+        //       child: Column(
+        //         mainAxisAlignment: MainAxisAlignment.center,
+        //         children: [
+        //           const Text(
+        //             "Sorry, something went wrong. Please try again later.",
+        //           ),
+        //           const SizedBox(height: 16),
+        //           ElevatedButton(
+        //             onPressed: () {
+        //               store.fetchPosts();
+        //             },
+        //             child: const Text("Refresh"),
+        //           ),
+        //         ],
+        //       ),
+        //     );
+        //   }
 
         final top = list.first;
         final rest = list.length > 1 ? list.sublist(1) : const <Post>[];
