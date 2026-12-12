@@ -1,8 +1,12 @@
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
+import 'package:get/get_core/src/get_main.dart';
+import 'package:get/get_instance/src/extension_instance.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
 import 'package:jara_tech/core/consent/consent_service.dart';
+import 'package:jara_tech/core/services/reward_service.dart';
+import 'package:jara_tech/core/state/blog_store.dart';
 
 import '../core/ads/ad_service.dart';
 
@@ -18,6 +22,8 @@ class BannerAdWidget extends StatefulWidget {
 class _BannerAdWidgetState extends State<BannerAdWidget> {
   BannerAd? _ad;
   bool _loaded = false;
+  final store = Get.find<BlogStore>();
+  bool get policy => store.adpExist.value;
 
   @override
   void initState() {
@@ -38,6 +44,12 @@ class _BannerAdWidgetState extends State<BannerAdWidget> {
   }
 
   void loadAd() async {
+    if (policy && RewardService().isAdFree()) {
+      debugPrint(
+        "🔒 AdaptiveBannerAdWidget - User has ad-free status, skipping ad",
+      );
+      return;
+    }
     final canRequestAds = await ConsentService().checkCanRequestAds();
     if (!canRequestAds) {
       debugPrint("🔒 AdaptiveBannerAdWidget - Cannot load ad: no consent");
