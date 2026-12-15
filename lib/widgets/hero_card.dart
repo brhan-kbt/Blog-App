@@ -1,3 +1,4 @@
+import 'package:selam_pro/widgets/app_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:selam_pro/core/config/api_config.dart';
 import 'package:selam_pro/widgets/post_options_sheet.dart';
@@ -57,8 +58,8 @@ class HeroCard extends StatelessWidget {
                     child: AspectRatio(
                       aspectRatio: 16 / 9, // Slightly taller for hero feel
                       child: post.image != null && post.image!.isNotEmpty
-                          ? Image.network(
-                              "${ApiConfig.imageUrl}${post.image!}",
+                          ? AppNetworkImage(
+                              url: "${ApiConfig.imageUrl}${post.image!}",
                               fit: BoxFit.cover,
                             )
                           : Container(

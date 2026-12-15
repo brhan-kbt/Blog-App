@@ -1,8 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
-import 'package:selam_pro/core/services/connectivity_service.dart';
 import 'package:selam_pro/core/services/fcm_service.dart';
-import 'package:selam_pro/core/state/blog_store.dart';
 import 'package:selam_pro/core/theme/theme_service.dart';
 
 class SplashScreen extends StatefulWidget {
@@ -134,22 +132,10 @@ class _SplashScreenState extends State<SplashScreen>
         }
       }
 
-      Get.put(ConnectivityService(), permanent: true);
-      final connectivity = Get.find<ConnectivityService>();
-      await connectivity.checkConnectivity();
-
-      final blogStore = Get.find<BlogStore>();
-
-      if (connectivity.isConnected) {
-        await Future.wait([
-          blogStore.fetchPosts(),
-          blogStore.fetchCategories(),
-        ]);
-      }
-
-      await _handleNotifications();
-
-      await Future.delayed(const Duration(milliseconds: 500));
+      // Data loading no longer happens here: BlogStore already shows cached
+      // content and refreshes in the background, so the splash only needs to
+      // be visible long enough to not flash.
+      await Future.delayed(const Duration(milliseconds: 600));
 
       if (!mounted) return;
 
@@ -162,16 +148,6 @@ class _SplashScreenState extends State<SplashScreen>
     } catch (e) {
       debugPrint("Splash Error: $e");
       if (mounted) Get.offAllNamed('/home');
-    }
-  }
-
-  Future<void> _handleNotifications() async {
-    if (!Get.isRegistered<FCMService>()) return;
-
-    final fcm = Get.find<FCMService>();
-
-    if (await fcm.hasPendingNotifications()) {
-      await fcm.checkPendingNotifications();
     }
   }
 

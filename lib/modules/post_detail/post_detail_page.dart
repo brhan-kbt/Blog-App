@@ -1,3 +1,4 @@
+import 'package:selam_pro/widgets/app_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:selam_pro/core/ads/ad_service.dart';
@@ -39,6 +40,15 @@ class _PostDetailPageState extends State<PostDetailPage>
   @override
   void initState() {
     super.initState();
+    // Show the post instantly from the already-loaded list (if we have its
+    // body), then refresh it and load suggestions from the API.
+    for (final p in store.posts) {
+      if (p.id == widget.postId && p.body.isNotEmpty) {
+        post = p;
+        loading = false;
+        break;
+      }
+    }
     _fetchPost();
     if (!policy) {
       AdService.instance.showRandomOpenAd();
@@ -91,9 +101,11 @@ class _PostDetailPageState extends State<PostDetailPage>
 
   Future<void> _fetchPost() async {
     final result = await store.fetchPostWithSuggested(widget.postId);
+    if (!mounted) return;
     setState(() {
-      post = result['post'];
-      suggested = result['suggested'];
+      // Keep the instantly-shown copy if the network request failed.
+      post = (result['post'] as Post?) ?? post;
+      suggested = List<Post>.from(result['suggested'] as List);
       loading = false;
     });
   }
@@ -255,10 +267,9 @@ class _PostDetailPageState extends State<PostDetailPage>
           fit: StackFit.expand,
           children: [
             if (post!.image != null && post!.image!.isNotEmpty)
-              Image.network(
-                "${ApiConfig.imageUrl}${post!.image!}",
+              AppNetworkImage(
+                url: "${ApiConfig.imageUrl}${post!.image!}",
                 fit: BoxFit.cover,
-                height: 100,
               )
             else
               Container(

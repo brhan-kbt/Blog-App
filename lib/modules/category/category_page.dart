@@ -1,3 +1,4 @@
+import 'package:selam_pro/widgets/app_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:selam_pro/core/config/api_config.dart';
@@ -275,10 +276,10 @@ class _CategoryCard extends StatelessWidget {
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(24),
                   child: category.image != null && category.image!.isNotEmpty
-                      ? Image.network(
-                          "${ApiConfig.imageUrl}${category.image!}",
+                      ? AppNetworkImage(
+                          url: "${ApiConfig.imageUrl}${category.image!}",
                           fit: BoxFit.cover,
-                          errorBuilder: (_, __, ___) =>
+                          errorBuilder: (_) =>
                               _buildIconPlaceholder(context, palette),
                         )
                       : _buildIconPlaceholder(context, palette),

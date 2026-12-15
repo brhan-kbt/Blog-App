@@ -45,8 +45,8 @@ class CategoryListingPage extends StatelessWidget {
           );
         }
 
-        final list = store.byCategory(catId)
-          ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+        // Posts are already sorted newest-first by BlogStore.
+        final list = store.byCategory(catId);
         if (list.isEmpty) {
           // i want a way to refresh the posts here
           return Center(
@@ -68,30 +68,31 @@ class CategoryListingPage extends StatelessWidget {
 
         final top = list.first;
         final rest = list.length > 1 ? list.sublist(1) : const <Post>[];
-
-        return ListView(
+        // Built lazily: only visible rows (and their banner ads) are created.
+        return ListView.builder(
           padding: const EdgeInsets.only(bottom: 24),
-          children: [
-            HeroCard(
-              post: top,
-              onTap: () => _openPost(top, store),
-              onMore: () => showPostOptionsSheet(context, top),
-            ),
-            ...List.generate(rest.length, (index) {
-              final p = rest[index];
-              final widgets = <Widget>[
-                PostTile(
-                  post: p,
-                  onTap: () => _openPost(p, store),
-                  onMore: () => showPostOptionsSheet(context, p),
-                ),
-              ];
-              if ((index + 1) % 3 == 0) {
-                widgets.add(const AdaptiveBannerAdWidget());
-              }
-              return Column(children: widgets);
-            }),
-          ],
+          itemCount: rest.length + 1,
+          itemBuilder: (context, i) {
+            if (i == 0) {
+              return HeroCard(
+                post: top,
+                onTap: () => _openPost(top, store),
+                onMore: () => showPostOptionsSheet(context, top),
+              );
+            }
+            final index = i - 1;
+            final p = rest[index];
+            final tile = PostTile(
+              key: ValueKey(p.id),
+              post: p,
+              onTap: () => _openPost(p, store),
+              onMore: () => showPostOptionsSheet(context, p),
+            );
+            if ((index + 1) % 3 != 0) return tile;
+            return Column(
+              children: [tile, const AdaptiveBannerAdWidget()],
+            );
+          },
         );
       }),
       bottomNavigationBar: const SafeArea(child: AdaptiveBannerAdWidget()),

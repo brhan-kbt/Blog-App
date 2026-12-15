@@ -45,12 +45,7 @@ class ThemeService extends GetxService {
   }
 
   bool get isDark {
-    final result =
-        mode.value == ThemeMode.dark ||
+    return mode.value == ThemeMode.dark ||
         (mode.value == ThemeMode.system && Get.isDarkMode);
-    debugPrint(
-      "🎨 ThemeService - isDark getter: mode=${mode.value}, Get.isDarkMode=${Get.isDarkMode}, result=$result",
-    );
-    return result;
   }
 }

@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
+import 'package:get_storage/get_storage.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
 
 /// Consent Management Platform (CMP) Service
@@ -10,8 +13,32 @@ class ConsentService {
   ConsentService._internal();
 
   bool _isInitialized = false;
+
+  // Completes when initialize() finishes (successfully or not). Ad requests
+  // made before then wait for it instead of being refused, since the SDK is
+  // now initialized after the first frame rather than before runApp.
+  final Completer<void> _ready = Completer<void>();
+  Future<void>? _initFuture;
   bool _canRequestAds = false;
   bool _isPrivacyOptionsRequired = false;
+
+  // The UMP SDK does not keep "ads allowed" between launches for users
+  // outside consent regions (measured: canRequestAds() is false at every
+  // startup until the network refresh completes, 1.5-6 s). We remember the
+  // last refreshed answer ourselves so ads can start loading immediately;
+  // the refresh still runs and can revoke it.
+  final _box = GetStorage();
+  static const _rememberedKey = 'ads_consent_allowed';
+  bool _consentInfoUpdated = false;
+
+  /// Notifies listeners (e.g. banner widgets) when ads become allowed, for
+  /// example after the user answers the consent form.
+  final ValueNotifier<bool> canRequestAdsNotifier = ValueNotifier(false);
+
+  void _setCanRequestAds(bool value) {
+    _canRequestAds = value;
+    canRequestAdsNotifier.value = value;
+  }
 
   /// Getter for initialization status
   bool get isInitialized => _isInitialized;
@@ -24,28 +51,63 @@ class ConsentService {
 
   /// Initialize the consent service
   /// This should be called early in the app lifecycle
-  Future<void> initialize() async {
-    if (_isInitialized) {
-      debugPrint("🔒 ConsentService - Already initialized");
-      return;
-    }
+  Future<void> initialize() => _initFuture ??= _initialize();
 
+  /// How long ad requests wait for mediation adapters (Unity, Meta) to
+  /// finish initializing. AdMob itself serves immediately; an adapter that
+  /// is not ready yet simply skips the first requests.
+  static const _maxAdapterWait = Duration(milliseconds: 1500);
+
+  Future<void> _initialize() async {
     try {
       debugPrint("🔒 ConsentService - Starting initialization...");
 
-      // Initialize Mobile Ads SDK first
-      await MobileAds.instance.initialize();
+      // Consent stored from a previous session is available instantly.
+      final fromSdk = await ConsentInformation.instance.canRequestAds();
+      final remembered = _box.read<bool>(_rememberedKey) ?? false;
+      _setCanRequestAds(fromSdk || remembered);
+      debugPrint(
+        "🔒 ConsentService - Ads allowed at startup: $_canRequestAds "
+        "(sdk: $fromSdk, remembered: $remembered)",
+      );
 
-      // Request consent information update
-      await _requestConsentInfoUpdate();
+      // Start the SDK and the consent refresh IN PARALLEL (they used to run
+      // one after the other).
+      final sdkReady = MobileAds.instance.initialize();
+      final consentUpdated = _requestConsentInfoUpdate().timeout(
+        const Duration(seconds: 10),
+        onTimeout: () =>
+            debugPrint("🔒 ConsentService - Consent info update timed out"),
+      );
 
-      _isInitialized = true;
+      // Don't hold ads hostage to slow mediation adapters.
+      await Future.any([
+        sdkReady.then((_) {}),
+        Future<void>.delayed(_maxAdapterWait),
+      ]);
+
+      if (_canRequestAds) {
+        // Returning user with stored consent: ads may load right now.
+        _markReady();
+      }
+
+      await consentUpdated;
+      _markReady();
       debugPrint("🔒 ConsentService - Initialization completed");
     } catch (e) {
       debugPrint("🔒 ConsentService - Initialization failed: $e");
-      _isInitialized = false;
+    } finally {
+      if (!_ready.isCompleted) _ready.complete();
     }
   }
+
+  void _markReady() {
+    _isInitialized = true;
+    if (!_ready.isCompleted) _ready.complete();
+  }
+
+  /// Completes as soon as ads may be requested (or initialization ended).
+  Future<void> get ready => _ready.future;
 
   /// Request consent information update
   Future<void> _requestConsentInfoUpdate() async {
@@ -55,20 +117,29 @@ class ConsentService {
       // Create consent request parameters with debug settings for testing
       final params = _createConsentRequestParameters();
 
+      final done = Completer<void>();
+
       // Request consent information update
       ConsentInformation.instance.requestConsentInfoUpdate(
         params,
         () async {
           debugPrint("🔒 ConsentService - Consent info updated successfully");
-          await _handleConsentInfoUpdate();
+          _consentInfoUpdated = true;
+          // Don't block on the consent form itself (the user may take a
+          // while); banners listen to canRequestAdsNotifier instead.
+          unawaited(_handleConsentInfoUpdate());
+          await _refreshCanRequestAds();
+          if (!done.isCompleted) done.complete();
         },
         (FormError error) {
           debugPrint(
             "🔒 ConsentService - Error updating consent info: ${error.message}",
           );
           _handleConsentError(error);
+          if (!done.isCompleted) done.complete();
         },
       );
+      await done.future;
     } catch (e) {
       debugPrint("🔒 ConsentService - Error updating consent info: $e");
       _handleConsentError(e);
@@ -98,7 +169,7 @@ class ConsentService {
   Future<void> _handleConsentInfoUpdate() async {
     try {
       // Check if we can request ads
-      _canRequestAds = await ConsentInformation.instance.canRequestAds();
+      await _refreshCanRequestAds();
       debugPrint("🔒 ConsentService - Can request ads: $_canRequestAds");
 
       // Check if privacy options are required
@@ -139,7 +210,7 @@ class ConsentService {
   /// Update consent status after form completion
   Future<void> _updateConsentStatus() async {
     try {
-      _canRequestAds = await ConsentInformation.instance.canRequestAds();
+      await _refreshCanRequestAds();
       final privacyOptionsStatus = await ConsentInformation.instance
           .getPrivacyOptionsRequirementStatus();
       _isPrivacyOptionsRequired =
@@ -153,11 +224,25 @@ class ConsentService {
     }
   }
 
+  Future<void> _refreshCanRequestAds() async {
+    // Before this session's refresh the SDK answers "no" even for users who
+    // are allowed; keep the remembered startup value until then.
+    if (!_consentInfoUpdated) return;
+    try {
+      final allowed = await ConsentInformation.instance.canRequestAds();
+      _setCanRequestAds(allowed);
+      _box.write(_rememberedKey, allowed);
+    } catch (e) {
+      debugPrint("🔒 ConsentService - Error reading canRequestAds: $e");
+    }
+  }
+
   /// Handle consent errors
   void _handleConsentError(dynamic error) {
     debugPrint("🔒 ConsentService - Consent error: $error");
-    // In case of error, we'll be conservative and not request ads
-    _canRequestAds = false;
+    // Keep whatever the SDK has stored (consent from a previous session
+    // still allows ads); only an explicit "no" blocks them.
+    _refreshCanRequestAds();
   }
 
   /// Show privacy options form
@@ -190,12 +275,19 @@ class ConsentService {
   /// This should be called before showing any ads
   Future<bool> checkCanRequestAds() async {
     if (!_isInitialized) {
+      // Wait for startup initialization rather than refusing outright.
+      await _ready.future.timeout(
+        const Duration(seconds: 15),
+        onTimeout: () {},
+      );
+    }
+    if (!_isInitialized) {
       debugPrint("🔒 ConsentService - Not initialized, cannot request ads");
       return false;
     }
 
     try {
-      _canRequestAds = await ConsentInformation.instance.canRequestAds();
+      await _refreshCanRequestAds();
       debugPrint("🔒 ConsentService - Can request ads check: $_canRequestAds");
       return _canRequestAds;
     } catch (e) {

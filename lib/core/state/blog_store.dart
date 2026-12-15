@@ -1,6 +1,8 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
+import 'package:get_storage/get_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:selam_pro/models/app_Setting.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -8,16 +10,50 @@ import '../../models/post.dart';
 import '../../models/category.dart';
 import '../config/api_config.dart';
 
+// ------------------- Background parsing (runs in an isolate) -------------------
+List _extractList(dynamic jsonBody) {
+  if (jsonBody is Map && jsonBody['data'] is Map && jsonBody['data']['data'] is List) {
+    return jsonBody['data']['data'] as List;
+  }
+  if (jsonBody is Map && jsonBody['data'] is List) return jsonBody['data'] as List;
+  if (jsonBody is List) return jsonBody;
+  return const [];
+}
+
+List<Post> _parsePosts(String body) {
+  final parsed = _extractList(json.decode(body))
+      .map((e) => Post.fromJson(Map<String, dynamic>.from(e)))
+      .toList();
+  // Sort once here instead of on every rebuild of the UI.
+  parsed.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+  return parsed;
+}
+
+List<Category> _parseCategories(String body) {
+  return _extractList(json.decode(body))
+      .map((e) => Category.fromJson(Map<String, dynamic>.from(e)))
+      .toList();
+}
+
 class BlogStore extends GetxController {
+  // One keep-alive connection for every API call instead of a new
+  // TCP + TLS handshake per request.
+  final http.Client _client = http.Client();
+  static const _timeout = Duration(seconds: 15);
+
+  final _box = GetStorage();
+  static const _cacheKeyPosts = 'cache_posts_body';
+  static const _cacheKeyCategories = 'cache_categories_body';
+
   final posts = <Post>[].obs;
   final categories = <Category>[].obs;
   final favorites = <int>{}.obs;
   final query = ''.obs;
 
   // loading states
-  final isLoadingPosts = false.obs;
+  final isLoadingPosts = true.obs; // true until the first load settles
   final checkLoadingPosts = true.obs;
-  final isLoadingCategories = false.obs;
+  final isLoadingCategories = true.obs;
   final isSearching = false.obs;
   final isLoadingPost = false.obs;
   final isLoadingSettings = false.obs;
@@ -36,10 +72,44 @@ class BlogStore extends GetxController {
     _loadRecentSearches();
     _loadFavorites(); // ✅ load favorites
 
-    fetchPosts();
-    fetchCategories();
+    // Show the last downloaded content immediately, then refresh it.
+    _hydrateFromCache().whenComplete(() {
+      fetchPosts();
+      fetchCategories();
+    });
     loadSettings(); // load settings at startup
     fetchAppConfig();
+  }
+
+  @override
+  void onClose() {
+    _client.close();
+    super.onClose();
+  }
+
+  Future<void> _hydrateFromCache() async {
+    try {
+      final postsBody = _box.read<String>(_cacheKeyPosts);
+      final catsBody = _box.read<String>(_cacheKeyCategories);
+      final results = await Future.wait([
+        postsBody != null ? compute(_parsePosts, postsBody) : Future.value(<Post>[]),
+        catsBody != null
+            ? compute(_parseCategories, catsBody)
+            : Future.value(<Category>[]),
+      ]);
+      final cachedPosts = results[0] as List<Post>;
+      final cachedCats = results[1] as List<Category>; // ignore: unnecessary_cast
+      if (posts.isEmpty && cachedPosts.isNotEmpty) {
+        posts.assignAll(cachedPosts);
+        isLoadingPosts.value = false;
+      }
+      if (categories.isEmpty && cachedCats.isNotEmpty) {
+        categories.assignAll(cachedCats);
+        isLoadingCategories.value = false;
+      }
+    } catch (e) {
+      debugPrint("Error reading cached content: $e");
+    }
   }
 
   List<Post> get filtered =>
@@ -64,7 +134,9 @@ class BlogStore extends GetxController {
 
   Future<void> fetchAppConfig() async {
     try {
-      final response = await http.get(Uri.parse(ApiConfig.appConfig));
+      final response = await _client
+          .get(Uri.parse(ApiConfig.appConfig))
+          .timeout(_timeout);
       if (response.statusCode == 200) {
         final jsonBody = jsonDecode(response.body);
         final data =
@@ -150,7 +222,9 @@ class BlogStore extends GetxController {
   Future<Map<String, dynamic>> fetchPostWithSuggested(int id) async {
     try {
       isLoadingPost.value = true;
-      final resp = await http.get(Uri.parse(ApiConfig.post(id)));
+      final resp = await _client
+          .get(Uri.parse(ApiConfig.post(id)))
+          .timeout(_timeout);
 
       if (resp.statusCode == 200) {
         final jsonBody = json.decode(resp.body);
@@ -174,60 +248,40 @@ class BlogStore extends GetxController {
 
   // ------------------- Networking -------------------
   Future<void> fetchPosts() async {
-    isLoadingPosts.value = true;
+    // Only show the skeleton when there is nothing to show yet; otherwise
+    // keep the current (cached) list on screen while refreshing.
+    isLoadingPosts.value = posts.isEmpty;
     try {
-      final resp = await http.get(Uri.parse(ApiConfig.posts));
-      debugPrint("Posts API response: ${resp.statusCode} ${resp.body}");
+      final resp = await _client
+          .get(Uri.parse(ApiConfig.posts))
+          .timeout(_timeout);
+      debugPrint("Posts API response: ${resp.statusCode}");
 
       if (resp.statusCode == 200) {
-        final jsonBody = json.decode(resp.body);
-        final List data =
-            (jsonBody is Map &&
-                jsonBody['data'] is Map &&
-                jsonBody['data']['data'] is List)
-            ? jsonBody['data']['data'] as List
-            : (jsonBody is Map && jsonBody['data'] is List)
-            ? jsonBody['data'] as List
-            : (jsonBody is List ? jsonBody : const []);
-
-        final parsed = data
-            .map((e) => Post.fromJson(Map<String, dynamic>.from(e)))
-            .toList();
-
+        final parsed = await compute(_parsePosts, resp.body);
         posts.assignAll(parsed);
-      } else {
-        posts.clear();
+        _box.write(_cacheKeyPosts, resp.body);
       }
-    } catch (e, st) {
+    } catch (e) {
       debugPrint("Error fetching posts: $e");
-      debugPrintStack(stackTrace: st);
-      posts.clear();
     } finally {
       isLoadingPosts.value = false;
     }
   }
 
   Future<void> fetchCategories() async {
-    isLoadingCategories.value = true;
+    isLoadingCategories.value = categories.isEmpty;
     try {
-      final resp = await http.get(Uri.parse(ApiConfig.categories));
+      final resp = await _client
+          .get(Uri.parse(ApiConfig.categories))
+          .timeout(_timeout);
       if (resp.statusCode == 200) {
-        final jsonBody = json.decode(resp.body);
-        final List data = (jsonBody is Map && jsonBody['data'] is List)
-            ? jsonBody['data'] as List
-            : (jsonBody is List ? jsonBody : const []);
-
-        final parsed = data
-            .map((e) => Category.fromJson(Map<String, dynamic>.from(e)))
-            .toList();
-
+        final parsed = await compute(_parseCategories, resp.body);
         categories.assignAll(parsed);
-      } else {
-        categories.clear();
+        _box.write(_cacheKeyCategories, resp.body);
       }
     } catch (e) {
       debugPrint("Error fetching categories: $e");
-      categories.clear();
     } finally {
       isLoadingCategories.value = false;
     }
@@ -235,7 +289,7 @@ class BlogStore extends GetxController {
 
   Future<void> likePost(int postId) async {
     try {
-      await http.post(Uri.parse(ApiConfig.toggleLike(postId)));
+      await _client.post(Uri.parse(ApiConfig.toggleLike(postId)));
       toggleFavorite(postId);
     } catch (e) {
       debugPrint("Error liking post: $e");
@@ -244,7 +298,7 @@ class BlogStore extends GetxController {
 
   Future<void> addView(int postId) async {
     try {
-      await http.post(Uri.parse(ApiConfig.addView(postId)));
+      await _client.post(Uri.parse(ApiConfig.addView(postId)));
     } catch (e) {
       debugPrint("Error adding view: $e");
     }
@@ -259,27 +313,10 @@ class BlogStore extends GetxController {
         ApiConfig.searchPosts(query),
       ).replace(queryParameters: {'search': query.trim()});
 
-      final resp = await http.get(uri);
-      debugPrint("Search response: ${resp.body}");
+      final resp = await _client.get(uri).timeout(_timeout);
 
       if (resp.statusCode == 200) {
-        final jsonBody = json.decode(resp.body);
-        final List data =
-            (jsonBody is Map &&
-                jsonBody['data'] is Map &&
-                jsonBody['data']['data'] is List)
-            ? jsonBody['data']['data'] as List
-            : (jsonBody is Map && jsonBody['data'] is List)
-            ? jsonBody['data'] as List
-            : (jsonBody is List ? jsonBody : const []);
-
-        final parsed =
-            data
-                .map((e) => Post.fromJson(Map<String, dynamic>.from(e)))
-                .toList()
-              ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
-
-        return parsed;
+        return compute(_parsePosts, resp.body);
       }
       return [];
     } catch (e, st) {

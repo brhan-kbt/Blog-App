@@ -1,12 +1,11 @@
-import 'dart:ui';
-
 import 'package:flutter/material.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
-import 'package:selam_pro/core/consent/consent_service.dart';
 import 'package:selam_pro/core/services/reward_service.dart';
 
 import '../core/ads/ad_service.dart';
 
+/// Fixed-size banner (e.g. the 380x280 ad inside a post). Reserves its space
+/// while loading so the article text does not jump when the ad arrives.
 class BannerAdWidget extends StatefulWidget {
   final EdgeInsetsGeometry? margin;
   final AdSize size;
@@ -18,56 +17,24 @@ class BannerAdWidget extends StatefulWidget {
 
 class _BannerAdWidgetState extends State<BannerAdWidget> {
   BannerAd? _ad;
-  bool _loaded = false;
 
   @override
   void initState() {
     super.initState();
-    loadAd();
-    // _ad = BannerAd(
-    //   size: widget.size,
-    //   adUnitId: AdService.bannerId,
-    //   listener: BannerAdListener(
-    //     onAdLoaded: (ad) => setState(() => _loaded = true),
-    //     onAdFailedToLoad: (ad, error) {
-    //       ad.dispose();
-    //       setState(() => _loaded = false);
-    //     },
-    //   ),
-    //   request: const AdRequest(),
-    // )..load();
+    if (RewardService().isAdFree()) return;
+    _load();
   }
 
-  void loadAd() async {
-    // Check if user has ad-free status
-    if (RewardService().isAdFree()) {
-      debugPrint(
-        "🔒 AdaptiveBannerAdWidget - User has ad-free status, skipping ad",
-      );
-      return;
-    }
-    final canRequestAds = await ConsentService().checkCanRequestAds();
-    if (!canRequestAds) {
-      debugPrint("🔒 AdaptiveBannerAdWidget - Cannot load ad: no consent");
-      return;
-    }
-
-    _ad = BannerAd(
+  Future<void> _load() async {
+    final ad = await AdService.instance.loadBanner(
       size: widget.size,
-      adUnitId: AdService.bannerId,
-      listener: BannerAdListener(
-        // onAdLoaded: (ad) => setState(() => _loaded = true),
-        onAdLoaded: (ad) {
-          setState(() => _loaded = true);
-          AdService.logAdSource('served by Banner', ad.responseInfo);
-        },
-        onAdFailedToLoad: (ad, error) {
-          ad.dispose();
-          setState(() => _loaded = false);
-        },
-      ),
-      request: const AdRequest(),
-    )..load();
+      label: 'served by Banner',
+    );
+    if (!mounted) {
+      ad?.dispose();
+      return;
+    }
+    setState(() => _ad = ad);
   }
 
   @override
@@ -78,16 +45,14 @@ class _BannerAdWidgetState extends State<BannerAdWidget> {
 
   @override
   Widget build(BuildContext context) {
-    if (!_loaded || _ad == null) return const SizedBox.shrink();
+    final margin = widget.margin ?? const EdgeInsets.only(top: 8, bottom: 8);
+
+    // Nothing is shown until the ad is ready (or if there is no ad).
+    if (_ad == null) return const SizedBox.shrink();
+
     return Container(
-      // decoration: BoxDecoration(
-      //   color: Brightness.light == Theme.of(context).brightness
-      //       ? const Color.fromARGB(255, 220, 255, 234)
-      //       : Color.fromARGB(255, 13, 23, 13),
-      //   borderRadius: BorderRadius.circular(10),
-      // ),
-      alignment: Alignment.centerLeft,
-      margin: widget.margin ?? const EdgeInsets.only(top: 8, bottom: 8),
+      alignment: Alignment.center,
+      margin: margin,
       width: double.infinity,
       height: _ad!.size.height.toDouble(),
       child: AdWidget(ad: _ad!),

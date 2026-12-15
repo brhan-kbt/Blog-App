@@ -1,5 +1,3 @@
-import 'dart:math';
-
 import 'package:selam_pro/modules/post_detail/post_detail_page.dart';
 import 'package:app_links/app_links.dart';
 import 'package:firebase_core/firebase_core.dart';
@@ -8,7 +6,6 @@ import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:get_storage/get_storage.dart';
-import 'package:google_mobile_ads/google_mobile_ads.dart';
 import 'package:selam_pro/core/consent/consent_service.dart';
 import 'package:selam_pro/core/services/fcm_service.dart';
 import 'package:selam_pro/firebase_options.dart';
@@ -34,37 +31,43 @@ import 'widgets/update_dialog.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // Initialize Firebase first
-  await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+  // debugPrint is NOT stripped in release builds. The app logs a lot
+  // (including whole API responses), so silence it outside debug mode.
+  if (!kDebugMode) {
+    debugPrint = (String? message, {int? wrapWidth}) {};
+  }
+
+  // Only what the first frame truly needs is awaited here; Firebase and
+  // GetStorage are independent, so run them in parallel.
+  await Future.wait([
+    Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform),
+    GetStorage.init(),
+  ]);
 
   // Set up background message handler
   FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
 
-  // Initialize GetStorage first (required for theme service)
-  await GetStorage.init();
-
-  // Initialize theme service first to ensure proper theme loading
+  // Theme is read synchronously from GetStorage.
   await _initializeThemeService();
 
-  // Initialize other services in parallel
-  // await Future.wait([
-  //   _initializeBlogStore(),
-  //   _initializeAds(),
-  //   _initializePerformanceService(),
-  //   _initializeVersionCheckService(),
-  // ]);
-
-  // Initialize only essential services for app startup
-  await _initializeBlogStore();
-  await _initializeConsentService();
-
-  // Initialize deep links
-  initDeepLinks();
-
-  // Initialize other services in background to speed up startup
-  _initializeBackgroundServices();
+  // Cheap, synchronous registrations. BlogStore hydrates cached posts
+  // instantly and refreshes from the network in the background.
+  _initializeBlogStore();
+  Get.put(ConnectivityService(), permanent: true);
+  Get.put(VersionCheckService(), permanent: true);
+  Get.put(VersionCheckController(), permanent: true);
 
   runApp(const SelamProApp());
+
+  // Everything else starts after the first frame so it never blocks startup.
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    // Ads start right after the first frame (not before it: the SDK does
+    // work on the Android main thread that would delay the first frame).
+    // They load while the splash is showing.
+    _initializeAds();
+    initDeepLinks();
+    _initializeBackgroundServices();
+  });
 }
 
 void _handleDeepLink(Uri uri, BlogStore store) {
@@ -125,15 +128,12 @@ Future<void> _initializeThemeService() async {
   final themeSvc = Get.put(ThemeService(), permanent: true);
   await themeSvc.init();
 
-  // Small delay to ensure theme is properly applied
-  await Future.delayed(const Duration(milliseconds: 100));
-
   debugPrint(
     "🎨 ThemeService - Initialization complete. Mode: ${themeSvc.mode.value}, IsDark: ${themeSvc.isDark}",
   );
 }
 
-Future<void> _initializeBlogStore() async {
+void _initializeBlogStore() {
   Get.put(BlogStore(), permanent: true);
 }
 
@@ -149,7 +149,11 @@ Future<void> _initializeConsentService() async {
 
 Future<void> _initializeAds() async {
   try {
-    await MobileAds.instance.initialize();
+    // Consent initializes the Mobile Ads SDK and gathers consent. `ready`
+    // completes as soon as ads may be requested (immediately for returning
+    // users), without waiting for the consent form or slow adapters.
+    _initializeConsentService();
+    await ConsentService().ready;
 
     // Register this device as a test device (required for Ad Inspector).
     // await MobileAds.instance.updateRequestConfiguration(
@@ -157,7 +161,7 @@ Future<void> _initializeAds() async {
     // );
 
     await AdService.instance.initialize();
-    AdService.instance.loadAppOpenAd();
+    debugPrint("✅ Ads initialized");
 
     // if (kDebugMode) {
     //   Future.delayed(const Duration(seconds: 5), () {
@@ -177,11 +181,6 @@ Future<void> _initializePerformanceService() async {
   Get.put(PerformanceService(), permanent: true);
 }
 
-Future<void> _initializeVersionCheckService() async {
-  Get.put(VersionCheckService(), permanent: true);
-  Get.put(VersionCheckController(), permanent: true);
-}
-
 Future<void> _initializeFCMService() async {
   try {
     Get.put(FCMService(), permanent: true);
@@ -195,41 +194,20 @@ Future<void> _initializeFCMService() async {
   }
 }
 
-/// Initialize background services to speed up app startup
+/// Initialize non-critical services after the first frame.
 void _initializeBackgroundServices() {
-  // Initialize performance and version check services in background
   Future.microtask(() async {
     try {
       await _initializePerformanceService();
-      debugPrint("✅ Performance service initialized in background");
     } catch (e) {
       debugPrint("❌ Error initializing performance service: $e");
     }
   });
 
-  Future.microtask(() async {
-    try {
-      await _initializeVersionCheckService();
-      debugPrint("✅ Version check service initialized in background");
-    } catch (e) {
-      debugPrint("❌ Error initializing version check service: $e");
-    }
-  });
-
-  // Initialize ads and FCM with longer delays to prevent blocking
-  Future.delayed(const Duration(milliseconds: 1000), () async {
-    try {
-      await _initializeAds();
-      debugPrint("✅ Ads initialized in background");
-    } catch (e) {
-      debugPrint("❌ Error initializing ads in background: $e");
-    }
-  });
-
-  Future.delayed(const Duration(milliseconds: 1000), () async {
+  // (Ads are started separately, right after the first frame, in main().)
+  Future.delayed(const Duration(milliseconds: 300), () async {
     try {
       await _initializeFCMService();
-      debugPrint("✅ FCM Service initialized in background");
     } catch (e) {
       debugPrint("❌ Error initializing FCM in background: $e");
     }
@@ -244,11 +222,6 @@ class SelamProApp extends StatelessWidget {
     final themeSvc = Get.find<ThemeService>();
 
     return Obx(() {
-      debugPrint(
-        "🎨 SelamProApp - Building with theme mode: ${themeSvc.mode.value}",
-      );
-      debugPrint("🎨 SelamProApp - IsDark: ${themeSvc.isDark}");
-
       return GetMaterialApp(
         title: 'Selam Pro',
         debugShowCheckedModeBanner: false,
@@ -580,10 +553,6 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final choice = Random().nextInt(3); // 0 none, 1 interstitial, 2 rewarded
-
-    print("Random choice: $choice");
-
     final palette =
         theme.extension<AppPalette>() ?? AppPalette.fromTheme(theme);
 
