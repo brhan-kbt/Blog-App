@@ -1,3 +1,4 @@
+import 'package:addis_tips/widgets/app_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:addis_tips/core/config/api_config.dart';
 import 'package:addis_tips/widgets/post_options_sheet.dart';
@@ -65,8 +66,8 @@ class PostTile extends StatelessWidget {
                       ClipRRect(
                         borderRadius: BorderRadius.circular(12),
                         child: post.image != null && post.image!.isNotEmpty
-                            ? Image.network(
-                                "${ApiConfig.imageUrl}${post.image!}",
+                            ? AppNetworkImage(
+                                url: "${ApiConfig.imageUrl}${post.image!}",
                                 width: 105,
                                 height: 105,
                                 fit: BoxFit.cover,

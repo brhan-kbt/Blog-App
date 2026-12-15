@@ -54,6 +54,9 @@ class ConnectivityService extends GetxService {
   }
 
   void _showNoInternetDialog() {
+    // Registered before runApp: there may be no navigator yet. The Shell's
+    // offline banner still informs the user in that case.
+    if (Get.overlayContext == null) return;
     if (Get.isDialogOpen == true) return;
 
     Get.dialog(

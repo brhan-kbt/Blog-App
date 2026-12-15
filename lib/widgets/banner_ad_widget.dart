@@ -51,6 +51,7 @@ class _BannerAdWidgetState extends State<BannerAdWidget> {
       debugPrint("🔒 AdaptiveBannerAdWidget - Cannot load ad: no consent");
       return;
     }
+    if (!mounted) return;
 
     _ad = BannerAd(
       size: widget.size,
@@ -58,12 +59,14 @@ class _BannerAdWidgetState extends State<BannerAdWidget> {
       listener: BannerAdListener(
         // onAdLoaded: (ad) => setState(() => _loaded = true),
         onAdLoaded: (ad) {
+          if (!mounted) return;
           setState(() => _loaded = true);
           AdService.logAdSource('served by Banner', ad.responseInfo);
         },
         onAdFailedToLoad: (ad, error) {
           ad.dispose();
-          setState(() => _loaded = false);
+          _ad = null;
+          if (mounted) setState(() => _loaded = false);
         },
       ),
       request: const AdRequest(),

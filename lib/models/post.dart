@@ -65,18 +65,27 @@ class Post {
     };
   }
 
-  String get prettyDate => DateFormat.yMMMMd().format(createdAt);
+  static final _dateFormat = DateFormat.yMMMMd();
+  String get prettyDate => _dateFormat.format(createdAt);
 
   String get viewsStr =>
       views >= 1000 ? "${(views / 1000).toStringAsFixed(1)}K" : "$views";
 
+  // Lower-cased search text, computed once per post (the HTML body can be
+  // large, and filtering runs on every keystroke).
+  static final _searchText = Expando<String>();
+
+  String get _haystack => _searchText[this] ??= [
+    title,
+    subtitle ?? '',
+    body,
+    category.name,
+    user.name,
+  ].join('\n').toLowerCase();
+
   bool matches(String q) {
-    if (q.trim().isEmpty) return true;
-    final s = q.toLowerCase();
-    return title.toLowerCase().contains(s) ||
-        (subtitle?.toLowerCase().contains(s) ?? false) ||
-        body.toLowerCase().contains(s) ||
-        category.name.toLowerCase().contains(s) ||
-        user.name.toLowerCase().contains(s);
+    final s = q.trim().toLowerCase();
+    if (s.isEmpty) return true;
+    return _haystack.contains(s);
   }
 }
