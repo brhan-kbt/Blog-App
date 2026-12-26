@@ -584,7 +584,7 @@ class FCMService extends GetxService {
         Uri.parse(backendUrl),
         headers: {'Content-Type': 'application/json'},
         body: jsonEncode(data),
-      );
+      ).timeout(const Duration(seconds: 15));
 
       debugPrint("🔥 FCM - Registering token response: ${response.statusCode}");
 

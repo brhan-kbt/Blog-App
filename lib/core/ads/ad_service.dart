@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
@@ -30,11 +31,159 @@ class AdService {
   RewardedAd? _rewardedAd;
   RewardedInterstitialAd? _rewardedInterstitialAd;
 
+  /// Call once ConsentService is ready. Banners are preloaded first so the
+  /// bottom banner can be shown the moment the home screen appears.
   Future<void> initialize() async {
-    await MobileAds.instance.initialize();
-    await _loadInterstitial();
-    await _loadRewarded();
-    await _loadRewardedInterstitial();
+    // Banners first: they are what the user sees right away.
+    preloadBanners();
+    // Full-screen ads are not needed in the first seconds. Loading them all
+    // at once with the banners made every request slower (a measured ~16
+    // simultaneous requests at startup), so stagger them.
+    Future.delayed(const Duration(seconds: 4), () {
+      _loadInterstitial();
+      loadAppOpenAd();
+    });
+    Future.delayed(const Duration(seconds: 8), () {
+      _loadRewarded();
+      _loadRewardedInterstitial();
+    });
+  }
+
+  // ------------------- Banners -------------------
+
+  /// Number of loaded banners kept ready (bottom banner + next list banner).
+  static const _bannerPoolSize = 2;
+  final List<BannerAd> _bannerPool = [];
+  int _bannersLoading = 0;
+
+  AnchoredAdaptiveBannerAdSize? _bannerSize;
+  int? _bannerSizeWidth;
+
+  /// Height to reserve for an adaptive banner before it arrives, so content
+  /// doesn't jump when the ad appears.
+  double get adaptiveBannerHeight => _bannerSize?.height.toDouble() ?? 56;
+
+  Future<AnchoredAdaptiveBannerAdSize?> _adaptiveSize() async {
+    final views = WidgetsBinding.instance.platformDispatcher.views;
+    if (views.isEmpty) return null;
+    final view = views.first;
+    final width = (view.physicalSize.width / view.devicePixelRatio).truncate();
+    if (width <= 0) return null;
+    if (_bannerSize != null && _bannerSizeWidth == width) return _bannerSize;
+    _bannerSize =
+        await AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(width);
+    _bannerSizeWidth = width;
+    return _bannerSize;
+  }
+
+  /// Loads one banner and completes with it once it has an ad, or with null
+  /// (no consent, ad-free, no fill, error). [size] defaults to a full-width
+  /// anchored adaptive banner.
+  Future<BannerAd?> loadBanner({AdSize? size, String label = 'Banner'}) async {
+    if (RewardService().isAdFree()) return null;
+    if (!await ConsentService().checkCanRequestAds()) return null;
+    final adSize = size ?? await _adaptiveSize();
+    if (adSize == null) return null;
+
+    final completer = Completer<BannerAd?>();
+    var loadedOnce = false;
+    final ad = BannerAd(
+      size: adSize,
+      adUnitId: bannerId,
+      request: const AdRequest(),
+      listener: BannerAdListener(
+        onAdLoaded: (ad) {
+          if (loadedOnce) return; // auto-refresh, nothing to do
+          loadedOnce = true;
+          logAdSource(label, ad.responseInfo);
+          completer.complete(ad as BannerAd);
+        },
+        onAdFailedToLoad: (ad, error) {
+          // A failed *refresh* keeps showing the previous creative; only a
+          // failed first load means there is no ad.
+          if (loadedOnce) return;
+          debugPrint("❌ $label failed to load: $error");
+          ad.dispose();
+          completer.complete(null);
+        },
+      ),
+    );
+    ad.load();
+    return completer.future;
+  }
+
+  /// At most this many banner requests run at the same time. More parallel
+  /// requests only slow each other down.
+  static const _maxConcurrentBannerLoads = 2;
+  final List<Completer<BannerAd?>> _bannerWaiters = [];
+  int _bannerFailures = 0;
+
+  /// Keep [_bannerPoolSize] adaptive banners loaded and waiting.
+  void preloadBanners() => _fillBanners();
+
+  /// An adaptive banner for a widget: a ready one immediately, otherwise the
+  /// next one that finishes loading (served in request order, so the first
+  /// widgets on screen get theirs first). Completes with null on failure.
+  Future<BannerAd?> obtainBanner() {
+    if (RewardService().isAdFree()) return Future.value(null);
+    if (_bannerPool.isNotEmpty) {
+      final ad = _bannerPool.removeAt(0);
+      _fillBanners();
+      return Future.value(ad);
+    }
+    final waiter = Completer<BannerAd?>();
+    _bannerWaiters.add(waiter);
+    _bannerFailures = 0; // a real request: try again even after failures
+    _fillBanners();
+    return waiter.future;
+  }
+
+  /// Give back a loaded banner that was never displayed (its widget went
+  /// away while waiting), so it is not wasted.
+  void returnBanner(BannerAd ad) {
+    if (_bannerWaiters.isNotEmpty) {
+      _bannerWaiters.removeAt(0).complete(ad);
+    } else {
+      _bannerPool.insert(0, ad);
+    }
+  }
+
+  void _fillBanners() {
+    if (RewardService().isAdFree()) return;
+    final wanted = _bannerWaiters.isEmpty
+        ? _bannerPoolSize
+        : _bannerWaiters.length;
+    while (_bannersLoading < _maxConcurrentBannerLoads &&
+        _bannerPool.length + _bannersLoading < wanted) {
+      _bannersLoading++;
+      loadBanner(label: 'Banner').then((ad) {
+        _bannersLoading--;
+        if (ad != null) {
+          _bannerFailures = 0;
+          returnBanner(ad); // serve the oldest waiter, else keep in pool
+          _fillBanners();
+          return;
+        }
+        // Failed (no fill / network / no consent): let one waiter collapse,
+        // then back off instead of hammering the ad server.
+        if (_bannerWaiters.isNotEmpty) {
+          _bannerWaiters.removeAt(0).complete(null);
+        }
+        _bannerFailures++;
+        if (_bannerFailures <= 5) {
+          Future.delayed(Duration(seconds: 10 * _bannerFailures), _fillBanners);
+        }
+      });
+    }
+  }
+
+  /// An already-loaded adaptive banner, or null if none is ready yet. The
+  /// caller owns (and must dispose) the returned ad.
+  BannerAd? takePreloadedBanner() {
+    if (RewardService().isAdFree()) return null;
+    final ad = _bannerPool.isEmpty ? null : _bannerPool.removeAt(0);
+    preloadBanners(); // refill in the background
+    return ad;
   }
 
   static String get bannerId {

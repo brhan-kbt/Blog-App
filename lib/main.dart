@@ -61,6 +61,10 @@ Future<void> main() async {
 
   // Everything else starts after the first frame so it never blocks startup.
   WidgetsBinding.instance.addPostFrameCallback((_) {
+    // Ads start right after the first frame (not before it: the SDK does
+    // work on the Android main thread that would delay the first frame).
+    // They load while the splash is showing.
+    _initializeAds();
     initDeepLinks();
     _initializeBackgroundServices();
   });
@@ -145,8 +149,11 @@ Future<void> _initializeConsentService() async {
 
 Future<void> _initializeAds() async {
   try {
-    // Consent first: it initializes the Mobile Ads SDK and gathers consent.
-    await _initializeConsentService();
+    // Consent initializes the Mobile Ads SDK and gathers consent. `ready`
+    // completes as soon as ads may be requested (immediately for returning
+    // users), without waiting for the consent form or slow adapters.
+    _initializeConsentService();
+    await ConsentService().ready;
 
     // Register this device as a test device (required for Ad Inspector).
     // await MobileAds.instance.updateRequestConfiguration(
@@ -154,7 +161,7 @@ Future<void> _initializeAds() async {
     // );
 
     await AdService.instance.initialize();
-    AdService.instance.loadAppOpenAd();
+    debugPrint("✅ Ads initialized");
 
     // if (kDebugMode) {
     //   Future.delayed(const Duration(seconds: 5), () {
@@ -197,17 +204,7 @@ void _initializeBackgroundServices() {
     }
   });
 
-  // Ads (consent + SDK + preloads) and FCM run in parallel, off the
-  // critical path. Neither blocks the UI.
-  Future.delayed(const Duration(milliseconds: 300), () async {
-    try {
-      await _initializeAds();
-      debugPrint("✅ Ads initialized in background");
-    } catch (e) {
-      debugPrint("❌ Error initializing ads in background: $e");
-    }
-  });
-
+  // (Ads are started separately, right after the first frame, in main().)
   Future.delayed(const Duration(milliseconds: 300), () async {
     try {
       await _initializeFCMService();

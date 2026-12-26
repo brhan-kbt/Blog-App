@@ -156,7 +156,9 @@ class BlogStore extends GetxController {
   }
 
   static Future<AppSettings> fetchSettings() async {
-    final response = await http.get(Uri.parse(ApiConfig.settings));
+    final response = await http
+        .get(Uri.parse(ApiConfig.settings))
+        .timeout(_timeout);
 
     if (response.statusCode == 200) {
       final json = jsonDecode(response.body);
@@ -289,7 +291,9 @@ class BlogStore extends GetxController {
 
   Future<void> likePost(int postId) async {
     try {
-      await _client.post(Uri.parse(ApiConfig.toggleLike(postId)));
+      await _client
+          .post(Uri.parse(ApiConfig.toggleLike(postId)))
+          .timeout(_timeout);
       toggleFavorite(postId);
     } catch (e) {
       debugPrint("Error liking post: $e");
@@ -298,7 +302,9 @@ class BlogStore extends GetxController {
 
   Future<void> addView(int postId) async {
     try {
-      await _client.post(Uri.parse(ApiConfig.addView(postId)));
+      await _client
+          .post(Uri.parse(ApiConfig.addView(postId)))
+          .timeout(_timeout);
     } catch (e) {
       debugPrint("Error adding view: $e");
     }
